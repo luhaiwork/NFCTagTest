@@ -63,149 +63,317 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    // NTAG213寄存器地址常量
+    private static final byte ACCESS_PAGE = 0x29;  // 41 - ACCESS在Byte 0, AUTH0在Byte 3
+    private static final byte AUTHLIM_PAGE = 0x2A; // 42 - AUTHLIM在Byte 0
+    private static final byte PWD_PAGE = 0x2B;     // 43
+    private static final byte PACK_PAGE = 0x2C;    // 44
+    private static final byte NDEF_START_PAGE = 0x04; // 4
+    private static final int NDEF_END_PAGE = 0x27;    // 39
+
     private void handleTag(Tag tag) throws Exception {
         // 定义密码和PACK
         byte[] password = {(byte) 0x33, (byte) 0x34, (byte) 0x36, (byte) 0x37};
         byte[] pack = {(byte) 0x9A, (byte) 0xBC};
 
-        clearPasswordProtection(tag, password);
-        if (true) {
-            return;
-        }
+//         ===== 选项1: 标签写坏了，完全重置标签 =====
+//         取消下面的注释来重置标签（会清除所有数据和密码）
+         String resetResult = resetTagToFactory(tag);
+         Log.d("NFC", "重置结果:\n" + resetResult);
+         Toast.makeText(this, "标签重置完成", Toast.LENGTH_LONG).show();
 
-        // NTAG213的正确寄存器地址
-        // Page 0x29 (41): ACCESS (Byte 0), RFUI (Byte 1-2), AUTH0 (Byte 3)
-        // Page 0x2A (42): AUTHLIM (Byte 0), RFUI (Byte 1-3)
-        // Page 0x2B (43): PWD (4字节密码)
-        // Page 0x2C (44): PACK (Byte 0-1), RFUI (Byte 2-3)
-        final byte ACCESS_PAGE = 0x29;  // 41 - ACCESS在Byte 0, AUTH0在Byte 3
-        final byte AUTHLIM_PAGE = 0x2A; // 42 - AUTHLIM在Byte 0
-        final byte PWD_PAGE = 0x2B;     // 43
-        final byte PACK_PAGE = 0x2C;    // 44
+        // ===== 选项2: 正常流程 =====
+//         // 重置密码保护
+//        resetPasswordProtection(tag, password);
+        
+//        // 设置密码和权限
+//        setPasswordAndAccessControl(tag, password, pack);
+//
+//        // 设置车牌号
+//        String plateNumber = "车牌AAACCC001";
+//        writePlateNumber(tag, password, plateNumber);
+//
+//        // 读取车牌号验证
+//        String readData = readPlateNumber(tag, password);
+//        Log.d("NFC", "验证读取结果: " + readData);
+//        Toast.makeText(this, "操作完成，读取结果: " + readData, Toast.LENGTH_SHORT).show();
+    }
 
-        // NTAG213的NDEF数据区起始页
-        final byte NDEF_START_PAGE = 0x04; // 4
-        final int NDEF_END_PAGE = 0x27;    // 39 (NTAG213数据区结束页)
-
+    /**
+     * 1. 设置密码和访问控制权限
+     * @param tag NFC标签
+     * @param password 4字节密码
+     * @param pack 2字节PACK
+     * @throws Exception 操作异常
+     */
+    private void setPasswordAndAccessControl(Tag tag, byte[] password, byte[] pack) throws Exception {
         NfcA nfcA = NfcA.get(tag);
         nfcA.connect();
-
         try {
-            // 1. 先认证标签
+            // 先认证标签
             authenticate(nfcA, password);
-            Log.d("NFC", "Authenticated before operations");
-            // 2. 设置密码保护和访问控制
-            try {
-                // 1. 写入PWD到页面0x2B（43）
-                byte[] pwdCommand = {(byte) 0xA2, PWD_PAGE, password[0], password[1], password[2], password[3]};
-                nfcA.transceive(pwdCommand);
-                Log.d("NFC", "PWD written successfully to page " + PWD_PAGE);
+            Log.d("NFC", "[设置密码] 认证成功");
+            
+            // 1. 写入PWD
+            byte[] pwdCommand = {(byte) 0xA2, PWD_PAGE, password[0], password[1], password[2], password[3]};
+            nfcA.transceive(pwdCommand);
+            Log.d("NFC", "[设置密码] PWD写入成功");
 
-                // 2. 写入PACK到页面0x2C（44）
-                byte[] packCommand = {(byte) 0xA2, PACK_PAGE, pack[0], pack[1], 0x00, 0x00};
-                nfcA.transceive(packCommand);
-                Log.d("NFC", "PACK written successfully to page " + PACK_PAGE);
+            // 2. 写入PACK
+            byte[] packCommand = {(byte) 0xA2, PACK_PAGE, pack[0], pack[1], 0x00, 0x00};
+            nfcA.transceive(packCommand);
+            Log.d("NFC", "[设置密码] PACK写入成功");
 
-                // 3. 配置ACCESS页面（0x29）- 设置访问控制和AUTH0
-                // ACCESS寄存器格式 (Byte 0):
-                //   Bit 0: PROT - 密码保护开关 (1=启用)
-                //   Bit 2-3: READ - 读验证 (01=需要密码)
-                //   Bit 4-5: WRITE - 写验证 (01=需要密码)
-                //   读写都需要密码: PROT=1, READ=01, WRITE=01 = 0b00110001 = 0x31
-                // AUTH0 (Byte 3): 设置从哪一页开始保护，0x04 = 从第4页开始（保护用户数据区）
-                byte[] accessConfig = {(byte) 0x31, (byte) 0x00, (byte) 0x00, (byte) 0x04};
-                byte[] accessCommand = {(byte) 0xA2, ACCESS_PAGE, accessConfig[0], accessConfig[1], accessConfig[2], accessConfig[3]};
-                nfcA.transceive(accessCommand);
-                Log.d("NFC", "ACCESS configured: PROT=1, READ/WRITE=password, AUTH0=page4, value=" + bytesToHex(accessConfig));
+            // 3. 配置ACCESS和AUTH0
+            // ACCESS (Byte 0): 0x31 = PROT=1, READ=01, WRITE=01 (读写都需要密码)
+            // AUTH0 (Byte 3): 0x04 = 从第4页开始保护
+            byte[] accessConfig = {(byte) 0x31, (byte) 0x00, (byte) 0x00, (byte) 0x04};
+            byte[] accessCommand = {(byte) 0xA2, ACCESS_PAGE, accessConfig[0], accessConfig[1], accessConfig[2], accessConfig[3]};
+            nfcA.transceive(accessCommand);
+            Log.d("NFC", "[设置密码] ACCESS配置成功: " + bytesToHex(accessConfig));
 
-                // 4. 配置AUTHLIM（页面0x2A，Byte 0）- 设置验证失败次数限制
-                // 0x00 = 无限制
-                byte[] authLimCommand = {(byte) 0xA2, AUTHLIM_PAGE, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x00};
-                nfcA.transceive(authLimCommand);
-                Log.d("NFC", "AUTHLIM configured: no limit");
-
-                Log.d("NFC", "Password protection set successfully with read/write protection");
-            } catch (IOException e) {
-                Log.e("NFC", "Failed to set password protection: " + e.getMessage());
-                throw new IOException("Failed to set password protection: " + e.getMessage(), e);
+            // 4. 配置AUTHLIM
+            byte[] authLimCommand = {(byte) 0xA2, AUTHLIM_PAGE, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x00};
+            nfcA.transceive(authLimCommand);
+            Log.d("NFC", "[设置密码] AUTHLIM配置成功");
+            
+            Log.d("NFC", "[设置密码] 密码和权限设置完成");
+        } finally {
+            if (nfcA != null) {
+                try { nfcA.close(); } catch (IOException ignored) {}
             }
+        }
+    }
 
-            // 3. 重新认证（密码设置后需要重新认证）
+    /**
+     * 2. 写入车牌号
+     * @param tag NFC标签
+     * @param password 密码
+     * @param plateNumber 车牌号字符串
+     * @throws Exception 操作异常
+     */
+    private void writePlateNumber(Tag tag, byte[] password, String plateNumber) throws Exception {
+        NfcA nfcA = NfcA.get(tag);
+        nfcA.connect();
+        try {
+            // 认证
             authenticate(nfcA, password);
-            Log.d("NFC", "Re-authenticated after password setup");
-
-            // 4. 清空NDEF数据区
-            try {
-                clearNdefDataArea(nfcA, NDEF_START_PAGE, NDEF_END_PAGE);
-                Log.d("NFC", "NDEF data area cleared successfully");
-            } catch (Exception e) {
-                Log.e("NFC", "Failed to clear NDEF data area: " + e.getMessage(), e);
-                throw new Exception("Failed to clear NDEF data area: " + e.getMessage(), e);
-            }
-
-            // 5. 写入数据，使用简单的字符串格式
-            try {
-                String dataToWrite = "车牌AAACCC001";
-                byte[] dataBytes = dataToWrite.getBytes("UTF-8");
-
-                Log.d("NFC", "Data to write (UTF-8 bytes): " + bytesToHex(dataBytes));
-                Log.d("NFC", "Data length: " + dataBytes.length + " bytes");
-
-                // 计算需要写入的页数
-                int pagesNeeded = (dataBytes.length + 3) / 4; // 每页4字节
-
-                // 写入数据到标签
-                for (int i = 0; i < pagesNeeded; i++) {
-                    int pageOffset = NDEF_START_PAGE + i;
-                    byte[] pageData = new byte[4];
-
-                    // 填充数据
-                    for (int j = 0; j < 4; j++) {
-                        int byteIndex = i * 4 + j;
-                        if (byteIndex < dataBytes.length) {
-                            pageData[j] = dataBytes[byteIndex];
-                        } else {
-                            pageData[j] = 0x00; // 填充0
-                        }
-                    }
-
-                    // 写入页面
-                    byte[] writeCommand = {(byte) 0xA2, (byte) pageOffset, pageData[0], pageData[1], pageData[2], pageData[3]};
-                    nfcA.transceive(writeCommand);
-                    Log.d("NFC", "Wrote page " + pageOffset + ": " + bytesToHex(pageData));
+            Log.d("NFC", "[写入车牌] 认证成功");
+            
+            // 清空数据区
+            clearNdefDataArea(nfcA, NDEF_START_PAGE, NDEF_END_PAGE);
+            Log.d("NFC", "[写入车牌] 数据区已清空");
+            
+            // 写入车牌数据
+            byte[] dataBytes = plateNumber.getBytes("UTF-8");
+            Log.d("NFC", "[写入车牌] 数据: " + plateNumber + ", 字节: " + bytesToHex(dataBytes));
+            
+            int pagesNeeded = (dataBytes.length + 3) / 4;
+            for (int i = 0; i < pagesNeeded; i++) {
+                int pageOffset = NDEF_START_PAGE + i;
+                byte[] pageData = new byte[4];
+                for (int j = 0; j < 4; j++) {
+                    int byteIndex = i * 4 + j;
+                    pageData[j] = (byteIndex < dataBytes.length) ? dataBytes[byteIndex] : 0x00;
                 }
-
-                Log.d("NFC", "Data written successfully via NfcA");
-            } catch (Exception e) {
-                Log.e("NFC", "Failed to write data: " + e.getMessage(), e);
-                throw new Exception("Failed to write data: " + e.getMessage(), e);
+                byte[] writeCommand = {(byte) 0xA2, (byte) pageOffset, pageData[0], pageData[1], pageData[2], pageData[3]};
+                nfcA.transceive(writeCommand);
             }
+            Log.d("NFC", "[写入车牌] 车牌写入成功: " + plateNumber);
+        } finally {
+            if (nfcA != null) {
+                try { nfcA.close(); } catch (IOException ignored) {}
+            }
+        }
+    }
 
-            // 6. 读取数据，验证写入成功
+    /**
+     * 3. 读取车牌号
+     * @param tag NFC标签
+     * @param password 密码
+     * @return 读取到的车牌号字符串
+     * @throws Exception 操作异常
+     */
+    private String readPlateNumber(Tag tag, byte[] password) throws Exception {
+        NfcA nfcA = NfcA.get(tag);
+        nfcA.connect();
+        try {
+            // 认证
+            authenticate(nfcA, password);
+            Log.d("NFC", "[读取车牌] 认证成功");
+            
+            // 读取数据
+            String result = readDataWithNfcA(nfcA, NDEF_START_PAGE, NDEF_END_PAGE);
+            Log.d("NFC", "[读取车牌] 读取结果: " + result);
+            return result;
+        } finally {
+            if (nfcA != null) {
+                try { nfcA.close(); } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    /**
+     * 4. 重置密码保护（清除密码）
+     * @param tag NFC标签
+     * @param currentPassword 当前密码
+     * @throws Exception 操作异常
+     */
+    private void resetPasswordProtection(Tag tag, byte[] currentPassword) throws Exception {
+        // 调用现有的clearPasswordProtection方法
+        clearPasswordProtection(tag, currentPassword);
+    }
+
+    /**
+     * 重置标签到出厂状态（清除所有数据和密码保护）
+     * 用于标签写坏或需要完全重置的情况
+     * @param tag NFC标签
+     * @return 重置结果描述
+     */
+    public String resetTagToFactory(Tag tag) {
+        StringBuilder result = new StringBuilder();
+        result.append("开始重置标签...\n");
+        
+        // 尝试多种密码进行认证
+        byte[][] passwordsToTry = {
+            {(byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x00},  // 默认空密码
+            {(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF},  // 工厂默认
+            {(byte) 0x12, (byte) 0x34, (byte) 0x56, (byte) 0x78},  // 常用测试密码
+            {(byte) 0x33, (byte) 0x34, (byte) 0x36, (byte) 0x37},  // 项目默认密码
+        };
+        
+        NfcA nfcA = NfcA.get(tag);
+        try {
+            nfcA.connect();
+            result.append("标签已连接\n");
+            
+            // 1. 尝试认证
+            byte[] workingPassword = null;
+            for (byte[] pwd : passwordsToTry) {
+                try {
+                    byte[] authCmd = new byte[]{(byte) 0x1B, pwd[0], pwd[1], pwd[2], pwd[3]};
+                    byte[] response = nfcA.transceive(authCmd);
+                    if (response != null && response.length == 2) {
+                        workingPassword = pwd;
+                        result.append("认证成功，使用密码: ").append(bytesToHex(pwd)).append("\n");
+                        break;
+                    }
+                } catch (IOException e) {
+                    // 继续尝试下一个密码
+                }
+            }
+            
+            if (workingPassword == null) {
+                result.append("警告: 无法认证，尝试直接重置...\n");
+            }
+            
+            // 2. 读取当前配置状态
             try {
-                // 重新认证
-                authenticate(nfcA, password);
-
-                // 读取数据（使用NfcA直接读取）
-                String readData = readDataWithNfcA(nfcA, NDEF_START_PAGE, NDEF_END_PAGE);
-                Log.d("NFC", "Read data: " + readData);
-                Toast.makeText(this, "读取成功: " + readData, Toast.LENGTH_SHORT).show();
-            } catch (Exception e) {
-                Log.e("NFC", "Failed to read data: " + e.getMessage(), e);
-                Toast.makeText(this, "读取失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                byte[] readCmd = {(byte) 0x30, ACCESS_PAGE};
+                byte[] readResult = nfcA.transceive(readCmd);
+                if (readResult != null && readResult.length >= 4) {
+                    result.append("当前配置 - ACCESS: ").append(String.format("%02X", readResult[0]))
+                          .append(", AUTH0: ").append(String.format("%02X", readResult[3])).append("\n");
+                    
+                    boolean cfgLocked = (readResult[0] & 0x80) != 0;
+                    if (cfgLocked) {
+                        result.append("警告: CFGLCK已设置，配置页面被永久锁定！\n");
+                    }
+                }
+            } catch (IOException e) {
+                result.append("无法读取配置: ").append(e.getMessage()).append("\n");
             }
-
-            Toast.makeText(this, "密码设置成功，标签已配置（读和写都需要密码）", Toast.LENGTH_SHORT).show();
-
+            
+            // 3. 清空NDEF数据区（用户数据区）
+            result.append("清空用户数据区...\n");
+            int clearedPages = 0;
+            for (int page = NDEF_START_PAGE; page <= NDEF_END_PAGE; page++) {
+                try {
+                    // 每次写入前重新认证（如果需要）
+                    if (workingPassword != null) {
+                        try {
+                            byte[] authCmd = new byte[]{(byte) 0x1B, workingPassword[0], workingPassword[1], workingPassword[2], workingPassword[3]};
+                            nfcA.transceive(authCmd);
+                        } catch (IOException ignored) {}
+                    }
+                    
+                    byte[] clearCmd = {(byte) 0xA2, (byte) page, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x00};
+                    nfcA.transceive(clearCmd);
+                    clearedPages++;
+                } catch (IOException e) {
+                    result.append("  页面 ").append(page).append(" 清空失败: ").append(e.getMessage()).append("\n");
+                }
+            }
+            result.append("已清空 ").append(clearedPages).append(" 个数据页面\n");
+            
+            // 4. 尝试清除密码保护配置
+            result.append("尝试清除密码保护...\n");
+            
+            // 4.1 清除ACCESS和AUTH0
+            try {
+                if (workingPassword != null) {
+                    byte[] authCmd = new byte[]{(byte) 0x1B, workingPassword[0], workingPassword[1], workingPassword[2], workingPassword[3]};
+                    nfcA.transceive(authCmd);
+                }
+                byte[] clearAccess = {(byte) 0xA2, ACCESS_PAGE, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0xFF};
+                nfcA.transceive(clearAccess);
+                result.append("  ACCESS已重置\n");
+            } catch (IOException e) {
+                result.append("  ACCESS重置失败: ").append(e.getMessage()).append("\n");
+            }
+            
+            // 4.2 清除AUTHLIM
+            try {
+                if (workingPassword != null) {
+                    byte[] authCmd = new byte[]{(byte) 0x1B, workingPassword[0], workingPassword[1], workingPassword[2], workingPassword[3]};
+                    nfcA.transceive(authCmd);
+                }
+                byte[] clearAuthLim = {(byte) 0xA2, AUTHLIM_PAGE, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x00};
+                nfcA.transceive(clearAuthLim);
+                result.append("  AUTHLIM已重置\n");
+            } catch (IOException e) {
+                result.append("  AUTHLIM重置失败: ").append(e.getMessage()).append("\n");
+            }
+            
+            // 4.3 清除PACK
+            try {
+                if (workingPassword != null) {
+                    byte[] authCmd = new byte[]{(byte) 0x1B, workingPassword[0], workingPassword[1], workingPassword[2], workingPassword[3]};
+                    nfcA.transceive(authCmd);
+                }
+                byte[] clearPack = {(byte) 0xA2, PACK_PAGE, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x00};
+                nfcA.transceive(clearPack);
+                result.append("  PACK已重置\n");
+            } catch (IOException e) {
+                result.append("  PACK重置失败: ").append(e.getMessage()).append("\n");
+            }
+            
+            // 4.4 清除PWD（最后清除）
+            try {
+                if (workingPassword != null) {
+                    byte[] authCmd = new byte[]{(byte) 0x1B, workingPassword[0], workingPassword[1], workingPassword[2], workingPassword[3]};
+                    nfcA.transceive(authCmd);
+                }
+                byte[] clearPwd = {(byte) 0xA2, PWD_PAGE, (byte) 0x00, (byte) 0x00, (byte) 0x00, (byte) 0x00};
+                nfcA.transceive(clearPwd);
+                result.append("  PWD已重置\n");
+            } catch (IOException e) {
+                result.append("  PWD重置失败: ").append(e.getMessage()).append("\n");
+            }
+            
+            result.append("重置完成！\n");
+            
+        } catch (Exception e) {
+            result.append("重置过程出错: ").append(e.getMessage()).append("\n");
         } finally {
             if (nfcA != null) {
                 try {
                     nfcA.close();
-                } catch (IOException e) {
-                    // 忽略关闭错误
-                }
+                } catch (IOException ignored) {}
             }
         }
+        
+        return result.toString();
     }
 
     /**
